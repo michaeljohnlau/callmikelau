@@ -485,6 +485,16 @@ button.tchip { cursor: pointer; } button.tchip:hover { color: var(--text); }
   .sc-mvp-name { font-size: 23px; }
 }
 
+/* ---------- Assistant names, roles & photos ---------- */
+.bot-row { align-items: flex-start; flex-wrap: wrap; }
+.bot-photo { position: relative; cursor: pointer; flex: none; }
+.bot-photo span { position: absolute; right: -4px; bottom: -4px; background: var(--bg); border: 1px solid var(--line); border-radius: 50%; width: 20px; height: 20px; font-size: 11px; display: grid; place-items: center; }
+.bot-edit { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.bot-edit input { border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; background: var(--bg); color: var(--text); font-size: 14px; min-width: 0; }
+.bot-name-in { font-weight: 700; flex: 0 1 150px; }
+.bot-title-in { flex: 1 1 160px; }
+#bot-title { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; background: var(--bg); }
+
 /* ---------- AI access ---------- */
 .access-explain { display: grid; gap: 6px; font-size: 13.5px; background: var(--bg-soft); border-radius: 10px; padding: 10px 12px; margin-bottom: 4px; }
 .access-sel { border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; background: var(--bg); color: var(--text); font-size: 13.5px; }

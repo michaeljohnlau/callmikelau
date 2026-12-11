@@ -98,7 +98,7 @@ Each agent's month, calculated from Follow Up Boss (Follow Up Boss has no public
 
 ## ⚡ Instant replies from Grok
 
-Settings → **AI & API** → **Instant replies**: paste an **xAI API key** (console.x.ai), keep the Grok model (default `grok-4.7`), make sure the app address is your live `https://` link, and tick **⚡ Instant replies** for the assistant.
+Settings → **AI & API** → **Instant replies**: paste an **xAI API key** (console.x.ai), keep the Grok model (default `grok-4.7`), make sure the app address is your live `https://` link, and tick **⚡ Instant replies** for each assistant. Teammates @mention it by its own name (e.g. `@Ava`).
 
 From then on, an **@mention**, a **direct message**, or a **reply in a thread the assistant is in** wakes Grok immediately. Teammates see "Grok is typing…" while Grok reads the conversation, does the work with the app's tools (tasks, handoffs, checklists, listings, links…) and replies in the thread or DM. Each assistant acts with its own access level (Full / Standard). Errors appear in Settings and in the chat. xAI bills the usage to your API key.
 
@@ -108,11 +108,11 @@ From then on, an **@mention**, a **direct message**, or a **reply in a thread th
 
 Kaizen HQ includes an MCP server at `https://<your-domain>/mcp` (Streamable HTTP).
 
-1. Sign in as an admin, then go to **🔔 Settings → AI assistants → Create key**. Copy the key; it is only shown once.
+1. Sign in as an admin, then go to **🔔 Settings → AI & API**. Type the assistant's **name** (e.g. "Ava") and an optional **role**, then press **Create key**. Copy the key; it is only shown once. You can rename an assistant, change its role or give it a **photo** at any time.
 2. Connect it:
    - **Grok chat (grok.com → Connectors → New Connector → Custom):** paste the single link shown after creating the key, `https://<your-domain>/mcp/<key>`.
    - **Grok Bot, xAI API, Claude or other MCP apps that support headers:** URL `https://<your-domain>/mcp` with header `Authorization: Bearer <key>`.
-3. Create **one key per bot** (e.g. "Grok CMA", "Grok Marketing"). Each bot posts under its own name, shows when it was last used, and can be removed on its own.
+3. Create **one key per assistant**, each with its own name. Each bot posts under its own name, shows when it was last used, and can be removed on its own.
 4. The assistant appears in the team list with an **AI** tag. Remove it any time from the same screen and its key stops working immediately.
 
 **Access levels** (chosen when you create the key, changeable any time in **Settings → AI & API**):

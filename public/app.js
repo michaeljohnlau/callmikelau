@@ -181,6 +181,7 @@
   const initials = (n) => n.split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
   function avatar(u, cls = '') {
     if (!u) return `<div class="avatar ${cls}" style="background:#ccc">?</div>`;
+    if (u.avatar) return `<img class="avatar ${cls}" src="${esc(u.avatar)}" alt="" loading="lazy" decoding="async">`;
     if (u.isBot) return `<div class="avatar bot ${cls}">✦</div>`;
     if (u.avatar) return `<img class="avatar ${cls}" src="${esc(u.avatar)}" alt="" loading="lazy" decoding="async">`;
     return `<div class="avatar ${cls}" style="background:${u.color}">${esc(initials(u.name))}</div>`;
@@ -926,29 +927,40 @@
         return x.on ? '<span class="inst-ok">⚡ Ready. @mention it or send it a direct message</span>' : '';
       };
       body.innerHTML = `
-        <p class="sub" style="margin-top:0">Keys created here are your <strong>Kaizen HQ API keys</strong>. Use them to connect an AI assistant such as <strong>Grok</strong> through MCP, or to let Zapier and other apps post with <code>POST /api/v1/messages</code>.</p>
+        <p class="sub" style="margin-top:0">Keys created here are your <strong>Kaizen HQ API keys</strong>. Each assistant gets its own name, role and photo. Use its key to connect it through MCP (for example from Grok), or to let Zapier and other apps post with <code>POST /api/v1/messages</code>.</p>
         <div class="access-explain"><div><b>Full access</b>: does what a team admin can in the app: chat and direct-message, create listings (with checklists and privacy), move stages, add links, manage tasks and handoffs, react, pin, archive or delete channels, manage members, update goals and see the Team view.</div>
           <div><b>Standard</b>: everything except archiving/deleting channels, changing privacy or members, goals and the Team view.</div>
           <div class="sub">No assistant can change bot keys, the sign-up code, the Follow Up Boss connection or checklist templates, or see private channels and DMs it isn't part of. Add it to a private channel like a teammate to give it access.</div></div>
         <div class="set-block"><div class="set-title">Connection URL</div><div class="copy-row"><code>${esc(url)}</code><button class="btn" data-copy="${esc(url)}">Copy</button></div></div>
-        <div class="set-block instant-block"><div class="set-title">⚡ Instant replies (Grok via xAI)</div>
+        <div class="set-block instant-block"><div class="set-title">⚡ Instant replies (powered by xAI)</div>
           <div class="sub" style="margin-bottom:10px">When someone <b>@mentions</b> an assistant, sends it a <b>direct message</b>, or replies in a thread it's part of, Kaizen HQ wakes it up right away. It reads the conversation, does the work with the app's tools (tasks, checklists, listings…) and replies, usually within seconds. Turn it on for each assistant below.</div>
           <div class="field">xAI API key<input id="ai-key" type="password" autocomplete="off" placeholder="${A.hasKey ? `Saved (${esc(A.keyHint)}). Paste a new key to replace it` : 'From console.x.ai → API Keys'}"></div>
-          <div class="goal-grid"><div class="field">Grok model<input id="ai-model" type="text" autocomplete="off" value="${esc(A.model || '')}"></div>
+          <div class="goal-grid"><div class="field">xAI model<input id="ai-model" type="text" autocomplete="off" value="${esc(A.model || '')}"></div>
             <div class="field">This app's public address<input id="ai-url" type="url" autocomplete="off" value="${esc(A.publicUrl || location.origin)}"></div></div>
-          <div class="sub" style="margin:-4px 0 10px">Grok calls back into Kaizen HQ while it works, so the address must be your live <b>https://</b> link. Usage is billed by xAI to your API key.</div>
+          <div class="sub" style="margin:-4px 0 10px">The assistant calls back into Kaizen HQ while it works, so the address must be your live <b>https://</b> link. Usage is billed by xAI to your API key.</div>
           <div class="modal-actions" style="justify-content:flex-start;margin-top:0"><button class="btn-gold" id="ai-save">Save</button>${A.hasKey ? '<button class="btn danger" id="ai-key-rm">Remove key</button>' : ''}</div>
         </div>
         <div class="set-block"><div class="set-title">Connected assistants</div>
-          ${r.bots.length ? r.bots.map((b) => `<div class="list-row"><div class="avatar bot">✦</div><div class="grow"><strong>${esc(b.name)}</strong><div class="sub">Key ${esc(b.keyHint || '')} · ${b.lastUsed ? 'last used ' + fmtDay(b.lastUsed) + ' ' + fmtTime(b.lastUsed) : 'not used yet'}</div>
+          ${r.bots.length ? r.bots.map((b) => `<div class="list-row bot-row"><label class="bot-photo" title="Change photo">${b.avatar ? `<img class="avatar lg" src="${esc(b.avatar)}" alt="">` : '<div class="avatar bot lg">✦</div>'}<span>📷</span><input type="file" accept="image/*" data-bot-photo="${b.id}" hidden></label><div class="grow">
+            <div class="bot-edit"><input class="bot-name-in" data-bot-name="${b.id}" value="${esc(b.name)}" maxlength="40" aria-label="Assistant name"><input class="bot-title-in" data-bot-title="${b.id}" value="${esc(b.title && b.title !== 'AI assistant' ? b.title : '')}" maxlength="60" placeholder="Role, e.g. Listing Coordinator" aria-label="Role"><button class="btn small-btn" data-bot-save="${b.id}">Save</button></div>
+            <div class="sub">Key ${esc(b.keyHint || '')} · ${b.lastUsed ? 'last used ' + fmtDay(b.lastUsed) + ' ' + fmtTime(b.lastUsed) : 'not used yet'}</div>
             <label class="check-row inst-row"><input type="checkbox" data-instant="${b.id}" ${inst(b.id).on ? 'checked' : ''}> ⚡ Instant replies</label><div class="sub">${instStatus(b)}</div>
             <details class="adv"><summary>Webhook for other platforms</summary><div class="copy-row"><input type="url" data-webhook-in="${b.id}" placeholder="https://… (receives each mention / DM as signed JSON)" value="${esc(inst(b.id).webhook || '')}"><button class="btn small-btn" data-webhook="${b.id}">Save</button></div></details></div><select class="access-sel" data-access="${b.id}"><option value="full" ${b.access === 'full' ? 'selected' : ''}>Full access</option><option value="standard" ${b.access !== 'full' ? 'selected' : ''}>Standard</option></select><button class="btn danger" data-revoke="${b.id}">Remove</button></div>`).join('') : '<p class="muted">None yet.</p>'}
         </div>
         <div class="set-block"><div class="set-title">Add an assistant</div>
-          <div class="copy-row"><input id="bot-name" type="text" autocomplete="off" value="Grok" maxlength="40"><select id="bot-access" class="access-sel"><option value="full" selected>Full access</option><option value="standard">Standard</option></select><button class="btn-gold" id="bot-create">Create key</button></div>
+          <div class="copy-row"><input id="bot-name" type="text" autocomplete="off" maxlength="40" placeholder="Name, e.g. Ava"><input id="bot-title" type="text" autocomplete="off" maxlength="60" placeholder="Role (optional)"><select id="bot-access" class="access-sel"><option value="full" selected>Full access</option><option value="standard">Standard</option></select><button class="btn-gold" id="bot-create">Create key</button></div>
           <div id="bot-new"></div>
         </div>`;
-      body.onchange = (e) => {
+      body.onchange = async (e) => {
+        const ph = e.target.closest('[data-bot-photo]');
+        if (ph && ph.files[0]) {
+          const id = ph.dataset.botPhoto;
+          try {
+            const dataUrl = await cropImage(ph.files[0]);
+            if (dataUrl) { await upload({ kind: 'avatar', botId: id, dataUrl }); toast('Photo updated'); }
+          } catch (err) { toast(err.message); }
+          return openSettings('ai');
+        }
         const ins = e.target.closest('[data-instant]');
         if (ins) return S.socket.emit('ai:bot', { botId: ins.dataset.instant, on: ins.checked }, (res) => { if (res.error) { toast(res.error); ins.checked = false; } else { toast(ins.checked ? '⚡ Instant replies on' : 'Instant replies off'); renderAISettings(body); } });
         const a = e.target.closest('[data-access]');
@@ -959,12 +971,17 @@
         if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Copied')); return; }
         if (e.target.id === 'ai-save') return S.socket.emit('ai:save', { xaiKey: $('#ai-key').value.trim() || undefined, model: $('#ai-model').value, publicUrl: $('#ai-url').value }, (res) => { if (res.error) return toast(res.error); toast('Saved'); renderAISettings(body); });
         if (e.target.id === 'ai-key-rm' && confirm('Remove the xAI API key? Instant replies will stop.')) return S.socket.emit('ai:save', { xaiKey: '' }, () => renderAISettings(body));
+        const bs = e.target.closest('[data-bot-save]');
+        if (bs) {
+          const id = bs.dataset.botSave;
+          return S.socket.emit('bot:update', { botId: id, name: body.querySelector(`[data-bot-name="${id}"]`).value, title: body.querySelector(`[data-bot-title="${id}"]`).value }, (res) => res.error ? toast(res.error) : toast('Assistant updated'));
+        }
         const wh = e.target.closest('[data-webhook]');
         if (wh) return S.socket.emit('ai:bot', { botId: wh.dataset.webhook, webhook: body.querySelector(`[data-webhook-in="${wh.dataset.webhook}"]`).value }, (res) => res.error ? toast(res.error) : toast('Webhook saved'));
         const rv = e.target.closest('[data-revoke]');
         if (rv && confirm('Remove this assistant? Its key will stop working immediately.')) S.socket.emit('bot:revoke', { botId: rv.dataset.revoke }, () => renderAISettings(body));
         if (e.target.id === 'bot-create') {
-          S.socket.emit('bot:create', { name: $('#bot-name').value, access: $('#bot-access').value }, (res) => {
+          S.socket.emit('bot:create', { name: $('#bot-name').value, title: $('#bot-title').value, access: $('#bot-access').value }, (res) => {
             if (res.error) return toast(res.error);
             $('#bot-new').innerHTML = `<div class="key-box"><div class="set-title">🔑 ${esc(res.bot.name)}'s key: copy it now, it won't be shown again</div>
               <div class="copy-row"><code>${esc(res.key)}</code><button class="btn" data-copy="${esc(res.key)}">Copy</button></div>

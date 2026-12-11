@@ -572,21 +572,29 @@ function removeUpload(file) {
 app.post('/api/upload', express.json({ limit: '2mb' }), (req, res) => {
   const user = userFromToken((req.get('authorization') || '').replace(/^Bearer\s+/i, ''));
   if (!user) return res.status(401).json({ error: 'Please sign in again.' });
-  const { kind, dataUrl, remove } = req.body || {};
+  const { kind, dataUrl, remove, botId } = req.body || {};
   try {
     if (kind === 'avatar') {
-      const old = user.avatar;
-      if (remove) user.avatar = '';
+      // Your own photo, or (admins) an AI assistant's photo.
+      let target = user;
+      if (botId) {
+        const bot = db.users[botId];
+        if (!user.isAdmin || user.isBot) return res.status(403).json({ error: 'Admins only.' });
+        if (!bot?.isBot || bot.integration || bot.disabled) return res.status(404).json({ error: 'Assistant not found.' });
+        target = bot;
+      }
+      const old = target.avatar;
+      if (remove) target.avatar = '';
       else {
         const { buf, ext } = decodeImage(dataUrl);
-        const file = `a-${user.id}-${Date.now().toString(36)}.${ext}`;
+        const file = `a-${target.id}-${Date.now().toString(36)}.${ext}`;
         fs.writeFileSync(path.join(UPLOAD_DIR, file), buf);
-        user.avatar = file;
+        target.avatar = file;
       }
       removeUpload(old);
       save();
-      io.emit('user:update', publicUser(user));
-      return res.json({ ok: true, avatar: user.avatar ? '/uploads/' + user.avatar : '' });
+      io.emit('user:update', publicUser(target));
+      return res.json({ ok: true, avatar: target.avatar ? '/uploads/' + target.avatar : '' });
     }
     if (kind === 'logo') {
       if (!user.isAdmin) return res.status(403).json({ error: 'Admins only.' });
@@ -746,7 +754,7 @@ io.use((socket, next) => {
 function botList() {
   return Object.entries(db.botTokens).filter(([, rec]) => !rec.relay).map(([hash, rec]) => {
     const u = db.users[rec.userId];
-    return u && !u.disabled ? { id: u.id, name: u.name, createdAt: rec.createdAt, lastUsed: rec.lastUsed || null, keyHint: rec.hint, access: u.access || 'standard' } : null;
+    return u && !u.disabled ? { id: u.id, name: u.name, title: u.title || '', avatar: u.avatar ? '/uploads/' + u.avatar : '', createdAt: rec.createdAt, lastUsed: rec.lastUsed || null, keyHint: rec.hint, access: u.access || 'standard' } : null;
   }).filter(Boolean);
 }
 
@@ -1238,13 +1246,30 @@ function onConnection(socket) {
     io.emit('user:update', publicUser(u));
     cb?.({ ok: true });
   });
-  socket.on('bot:create', ({ name, access }, cb) => {
+  const nameTaken = (name, exceptId) => Object.values(db.users).some((u) => !u.disabled && u.id !== exceptId && u.name.toLowerCase() === name.toLowerCase());
+  socket.on('bot:update', ({ botId, name, title }, cb) => {
     if (!me().isAdmin || me().isBot) return cb?.({ error: 'Admins only.' });
-    const clean = String(name || 'Grok').trim().slice(0, 40) || 'Grok';
+    const bot = db.users[botId];
+    if (!bot?.isBot || bot.integration || bot.disabled) return cb?.({ error: 'Assistant not found.' });
+    if (name !== undefined) {
+      const n = String(name).trim().replace(/\s+/g, ' ').slice(0, 40);
+      if (!n) return cb?.({ error: 'Give the assistant a name.' });
+      if (nameTaken(n, bot.id)) return cb?.({ error: 'Someone already uses that name.' });
+      bot.name = n;
+    }
+    if (title !== undefined) bot.title = String(title).trim().slice(0, 60) || 'AI assistant';
+    save();
+    io.emit('user:update', publicUser(bot));
+    cb?.({ ok: true });
+  });
+  socket.on('bot:create', ({ name, access, title }, cb) => {
+    if (!me().isAdmin || me().isBot) return cb?.({ error: 'Admins only.' });
+    const clean = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!clean) return cb?.({ error: 'Give the assistant a name, e.g. Ava.' });
     if (Object.values(db.users).some((u) => !u.disabled && u.name.toLowerCase() === clean.toLowerCase())) return cb?.({ error: 'Someone already uses that name.' });
     const id = uid();
     const level = access === 'standard' ? 'standard' : 'full';
-    db.users[id] = { id, name: clean, email: '', title: 'AI assistant', color: '#1f1f1f', isBot: true, isAdmin: level === 'full', access: level, lastRead: {}, createdAt: Date.now() };
+    db.users[id] = { id, name: clean, email: '', title: String(title || '').trim().slice(0, 60) || 'AI assistant', color: '#1f1f1f', isBot: true, isAdmin: level === 'full', access: level, lastRead: {}, createdAt: Date.now() };
     const key = 'khq_' + crypto.randomBytes(24).toString('base64url');
     db.botTokens[sha256(key)] = { userId: id, createdAt: Date.now(), createdBy: me().id, hint: key.slice(0, 8) + '…' + key.slice(-4) };
     for (const c of Object.values(db.channels)) if (c.isDefault) { c.members.push(id); emitToChannel(c, 'channel:members', { channelId: c.id, members: c.members }); }
