@@ -86,6 +86,24 @@ Add `"tasks": ["Prepare CMA for 8 Elm Ave"], "pin": true` to post with a first-s
 
 `GET /api/v1/channels` lists the channels. A `channel` can be a name like `leads`, a sub-channel like `listings/24-juniper-crescent`, or an id.
 
+## 🏆 Scorecard (from Follow Up Boss)
+
+Each agent's month, calculated from Follow Up Boss (Follow Up Boss has no public leaderboard API, so Kaizen HQ adds up the raw records):
+
+- **New leads** assigned, outgoing **calls**, **conversations** (calls of 2+ minutes), **talk time**, **appointments**, deals **closed** (in a closed/sold stage, entered this month, with volume) and **pending** (pending, conditional or firm).
+- **Leaders** per category and a monthly **MVP** by points: closing 20 · appointment 5 · conversation 2 · call ½ · new lead 1.
+- It shows on the **🏆 Scorecard** screen (everyone) and on the dashboard, with This month / Last month.
+- Admins can **post the highlights** to `#wins` (or any channel), and switch on **auto-posting on the 1st** at 9am for the previous month.
+- Follow Up Boss users are matched to teammates by email (then name). The data refreshes every 15 minutes, or tap ↻ refresh.
+
+## ⚡ Instant replies from Grok
+
+Settings → **AI & API** → **Instant replies**: paste an **xAI API key** (console.x.ai), keep the Grok model (default `grok-4.7`), make sure the app address is your live `https://` link, and tick **⚡ Instant replies** for the assistant.
+
+From then on, an **@mention**, a **direct message**, or a **reply in a thread the assistant is in** wakes Grok immediately. Teammates see "Grok is typing…" while Grok reads the conversation, does the work with the app's tools (tasks, handoffs, checklists, listings, links…) and replies in the thread or DM. Each assistant acts with its own access level (Full / Standard). Errors appear in Settings and in the chat. xAI bills the usage to your API key.
+
+**Webhook (other platforms):** each assistant can also send every mention / DM / thread reply as JSON to a URL you choose (`event`, `message`, `channel`, `reply_to`, `recent_messages`), signed with `X-KaizenHQ-Signature: sha256=<HMAC of the body>`.
+
 ## Connect Grok (or another AI assistant) over MCP
 
 Kaizen HQ includes an MCP server at `https://<your-domain>/mcp` (Streamable HTTP).
@@ -103,7 +121,7 @@ Kaizen HQ includes an MCP server at `https://<your-domain>/mcp` (Streamable HTTP
 
 Assistants act through exactly the same actions as people, with the same rules. No assistant can change bot keys, the sign-up code, the Follow Up Boss connection or checklist templates. Assistants also can't see private channels or DMs they aren't part of; add an assistant to a private channel like a teammate to give it access.
 
-**Tools (45):** messages (`send_message`, `edit_message`, `delete_message`, `react_to_message`, `pin_message`, `read_messages`, `read_thread`, `search_messages`, `get_my_mentions`), direct messages (`send_direct_message`, `read_direct_messages`, `list_direct_messages`), channels (`list_channels`, `get_channel_info`, `create_channel`, `set_channel_topic`, `join_channel`, `leave_channel`, `add_people_to_channel`, `remove_person_from_channel`, `set_channel_privacy`, `archive_channel`, `delete_channel`), listings (`set_listing_stage`, `set_channel_links`), checklists & tasks (`get_checklist`, `update_checklist`, `list_checklist_templates`, `add_checklist_from_template`, `remove_checklist`, `create_task`, `edit_task`, `delete_task`, `list_tasks`, `nudge_task_owner`, `list_open_tasks`, `update_task`), leads & dashboard (`mark_hot_lead`, `add_urgent_item`, `resolve_urgent_item`, `update_goal`, `get_dashboard`, `get_team_view`, `get_person_today`), and `list_team`.
+**Tools (45):** messages (`send_message`, `edit_message`, `delete_message`, `react_to_message`, `pin_message`, `read_messages`, `read_thread`, `search_messages`, `get_my_mentions`), direct messages (`send_direct_message`, `read_direct_messages`, `list_direct_messages`), channels (`list_channels`, `get_channel_info`, `create_channel`, `set_channel_topic`, `join_channel`, `leave_channel`, `add_people_to_channel`, `remove_person_from_channel`, `set_channel_privacy`, `archive_channel`, `delete_channel`), listings (`set_listing_stage`, `set_channel_links`), checklists & tasks (`get_checklist`, `update_checklist`, `list_checklist_templates`, `add_checklist_from_template`, `remove_checklist`, `create_task`, `edit_task`, `delete_task`, `list_tasks`, `nudge_task_owner`, `list_open_tasks`, `update_task`), leads & dashboard (`mark_hot_lead`, `add_urgent_item`, `resolve_urgent_item`, `update_goal`, `get_dashboard`, `get_team_view`, `get_person_today`), `get_scorecard`, and `list_team`.
 
 **Example (xAI API):** pass the MCP server as a tool when calling Grok:
 

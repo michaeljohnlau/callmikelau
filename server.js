@@ -11,6 +11,7 @@ const webpush = require('web-push');
 const { mountMcp } = require('./mcp');
 const { mountIntegrations } = require('./integrations');
 const { mountTasks, dueInDays } = require('./tasks');
+const { mountResponder } = require('./responder');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -362,6 +363,7 @@ function postMessage(user, channelId, text, parentId, opts = {}) {
   save();
   emitToChannel(c, 'message:new', messageView(m));
   if (!opts.silent) notifyRecipients(c, m, user);
+  if (!opts.silent) { try { responderHook(c, m, user); } catch (e) { console.error('Instant reply hook failed:', e.message); } }
   if (m.tasks || m.lead) dashboardChanged();
   return m;
 }
@@ -408,6 +410,7 @@ const currentYear = () => Number(new Date().toLocaleString('en-CA', { timeZone: 
 const GOAL_FIELDS = ['goalGci', 'goalDeals', 'closedGci', 'closedDeals', 'pendingGci', 'pendingDeals'];
 let hotFromFub = () => []; // replaced by the Follow Up Boss integration
 let urgentExtra = () => []; // replaced by the tasks module
+let responderHook = () => {}; // replaced by the instant-replies module
 
 function dashboard(viewer) {
   const visible = (c) => !viewer || canSee(viewer, c);
@@ -689,6 +692,7 @@ app.post('/api/logout-all', (req, res) => {
 mountMcp(app, {
   botAction: (bot, event, payload) => botAction(bot, event, payload),
   fubPerson: (id) => integrations.getPerson(id),
+  scorecard: (o) => integrations.scorecard(o),
   workspace: WORKSPACE_NAME,
   get db() { return db; },
   botFromKey(key) {
@@ -719,6 +723,11 @@ const tasks = mountTasks({
   fubPerson: (id) => integrations.getPerson(id),
 });
 quietCheck = (u) => tasks.inQuietHours(u);
+const responder = mountResponder({
+  get db() { return db; },
+  save, canSee, displayName, postMessage, emitToChannel, workspace: () => workspaceName(),
+});
+responderHook = (c, m, u) => responder.onMessage(c, m, u);
 urgentExtra = (viewer) => tasks.urgentFor(viewer);
 
 const server = http.createServer(app);
@@ -735,7 +744,7 @@ io.use((socket, next) => {
 });
 
 function botList() {
-  return Object.entries(db.botTokens).map(([hash, rec]) => {
+  return Object.entries(db.botTokens).filter(([, rec]) => !rec.relay).map(([hash, rec]) => {
     const u = db.users[rec.userId];
     return u && !u.disabled ? { id: u.id, name: u.name, createdAt: rec.createdAt, lastUsed: rec.lastUsed || null, keyHint: rec.hint, access: u.access || 'standard' } : null;
   }).filter(Boolean);
@@ -1210,6 +1219,15 @@ function onConnection(socket) {
     if (!me().isAdmin || me().isBot) return cb?.({ error: 'Admins only.' });
     cb?.({ bots: botList() });
   });
+  // ⚡ Instant replies (xAI / webhook) — admins only, never from a bot.
+  const aiAdmin = (fn) => (data, cb) => {
+    if (!me().isAdmin || me().isBot) return cb?.({ error: 'Admins only.' });
+    try { cb?.({ ok: true, ai: fn(data || {}) }); } catch (e) { cb?.({ error: e.message }); }
+  };
+  socket.on('ai:get', aiAdmin(() => responder.settingsView()));
+  socket.on('ai:save', aiAdmin((d) => responder.saveSettings(d)));
+  socket.on('ai:bot', aiAdmin((d) => responder.saveBot(d)));
+
   socket.on('bot:access', ({ botId, access }, cb) => {
     if (!me().isAdmin || me().isBot) return cb?.({ error: 'Admins only.' });
     const u = db.users[botId];
@@ -1240,6 +1258,8 @@ function onConnection(socket) {
     if (!u?.isBot) return cb?.({ error: 'Not found' });
     for (const [hash, rec] of Object.entries(db.botTokens)) if (rec.userId === botId) delete db.botTokens[hash];
     u.disabled = true;
+    delete u.relayKey;
+    if (u.responder) u.responder.on = false;
     save();
     io.emit('user:remove', { id: botId });
     cb?.({ ok: true });
@@ -1255,6 +1275,13 @@ function onConnection(socket) {
   socket.on('fub:disconnect', adminOnly(async () => ({ status: await integrations.disconnect() })));
   socket.on('fub:test', adminOnly(async () => integrations.test()));
   socket.on('fub:playbooks', adminOnly(async (d) => ({ status: integrations.savePlaybooks(d.playbooks) })));
+  // 🏆 Scorecard: everyone can see it; admins choose auto-posting.
+  socket.on('score:get', async ({ offset = 0, refresh = false } = {}, cb) => {
+    try { cb?.({ ...(await integrations.scorecard({ offset: Math.max(-12, Math.min(0, Number(offset) || 0)), refresh: !!refresh })), config: integrations.scorecardConfig(), canPost: !!me().isAdmin }); }
+    catch (e) { cb?.({ error: e.message }); }
+  });
+  socket.on('score:post', adminOnly(async (d) => integrations.postHighlights({ offset: Number(d.offset) || 0, channelId: d.channelId })));
+  socket.on('score:settings', adminOnly(async (d) => ({ config: integrations.scorecardSettings(d) })));
 
   socket.data.visible = true;
   socket.on('visible', ({ visible }) => { socket.data.visible = !!visible; });

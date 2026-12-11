@@ -8,6 +8,7 @@
 //     summary to the channel as the "Follow Up Boss" bot, @mentioning the assigned agent.
 
 const crypto = require('crypto');
+const { tzEpoch } = require('./tasks');
 
 const FUB_API = process.env.FUB_API_URL || 'https://api.followupboss.com/v1'; // override only for testing
 const SYSTEM_NAME = 'KaizenHQ';
@@ -298,7 +299,179 @@ function mountIntegrations(app, core) {
     return status();
   }
 
+  // ---------- 🏆 Agent scorecard (built from Follow Up Boss activity) ----------
+  // Follow Up Boss has no public leaderboard endpoint, so the scorecard is calculated from the
+  // raw records: people (new leads), calls, appointments and deals, per Follow Up Boss user.
+  const TZ = 'America/Toronto';
+  function monthRange(offset = 0) {
+    const now = new Date();
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit' }).formatToParts(now).map((x) => [x.type, x.value]));
+    let y = +p.year, m = +p.month + offset;
+    while (m < 1) { m += 12; y--; }
+    while (m > 12) { m -= 12; y++; }
+    const start = tzEpoch(y, m, 1);
+    const end = m === 12 ? tzEpoch(y + 1, 1, 1) : tzEpoch(y, m + 1, 1);
+    const label = new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString('en-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    return { start, end, key: `${y}-${String(m).padStart(2, '0')}`, label, monthName: label.split(' ')[0] };
+  }
+  const ts = (...vals) => { for (const v of vals) { if (!v) continue; const t = typeof v === 'number' ? (v < 1e12 ? v * 1000 : v) : Date.parse(v); if (Number.isFinite(t)) return t; } return null; };
+  const listOf = (data, key) => (Array.isArray(data?.[key]) ? data[key] : Object.values(data || {}).find(Array.isArray) || []);
+
+  // Newest-first pages until we're past the start of the month (capped so a big account stays fast).
+  async function fetchSince(collection, query, since, dateOf, maxPages = 15) {
+    const out = [];
+    let sorted = true;
+    for (let page = 0; page < maxPages; page++) {
+      const qs = `limit=100&offset=${page * 100}${sorted ? '&sort=-created' : ''}${query ? '&' + query : ''}`;
+      let data;
+      try { data = await fub(`/${collection}?${qs}`); }
+      catch (e) { if (sorted && page === 0 && e.status === 400) { sorted = false; page = -1; continue; } throw e; }
+      const rows = listOf(data, collection);
+      out.push(...rows);
+      if (rows.length < 100) break;
+      if (sorted) { const last = dateOf(rows[rows.length - 1]); if (last && last < since) break; }
+    }
+    return out;
+  }
+
+  const scoreCache = new Map();
+  async function scorecard({ offset = 0, refresh = false } = {}) {
+    const c = cfg();
+    if (!c?.apiKey) return { notConnected: true };
+    const r = monthRange(offset);
+    const hit = scoreCache.get(r.key);
+    if (hit && !refresh && Date.now() - hit.at < 15 * 60 * 1000) return hit.data;
+    const inMonth = (t) => t && t >= r.start && t < r.end;
+    const notes = [];
+    const safe = async (label, fn) => { try { return await fn(); } catch (e) { notes.push(`${label}: ${e.message}`); return []; } };
+
+    const users = await safe('team members', async () => listOf(await fub('/users?limit=100'), 'users'));
+    const agents = new Map();
+    const agent = (id, name) => {
+      if (id === undefined || id === null || id === '') return null;
+      if (!agents.has(id)) {
+        const u = users.find((x) => String(x.id) === String(id));
+        agents.set(id, { fubUserId: id, name: clean(u?.name || [u?.firstName, u?.lastName].filter(Boolean).join(' ') || name || 'Unknown'), email: (u?.email || '').toLowerCase(), newLeads: 0, calls: 0, conversations: 0, talkMinutes: 0, appointments: 0, closed: 0, closedVolume: 0, pending: 0, pendingVolume: 0 });
+      }
+      return agents.get(id);
+    };
+    for (const u of users) if (u.role !== 'Lender' && !u.deleted) agent(u.id, u.name);
+
+    const [people, calls, appts, deals] = await Promise.all([
+      safe('leads', () => fetchSince('people', 'fields=id,created,assignedUserId,assignedTo', r.start, (p) => ts(p.created))),
+      safe('calls', () => fetchSince('calls', '', r.start, (x) => ts(x.created, x.createdAt))),
+      safe('appointments', () => fetchSince('appointments', '', r.start, (x) => ts(x.created, x.createdAt, x.start))),
+      safe('deals', () => fetchSince('deals', '', 0, () => null, 10)),
+    ]);
+    for (const p of people) if (inMonth(ts(p.created))) { const a = agent(p.assignedUserId, p.assignedTo); if (a) a.newLeads++; }
+    for (const x of calls) {
+      if (!inMonth(ts(x.created, x.createdAt))) continue;
+      const a = agent(x.userId ?? x.user?.id, x.userName || x.user?.name);
+      if (!a) continue;
+      const secs = Number(x.duration) || 0;
+      if (!x.isIncoming) a.calls++;
+      if (secs >= 120) a.conversations++;
+      a.talkMinutes += Math.round(secs / 60);
+    }
+    for (const x of appts) {
+      if (!inMonth(ts(x.created, x.createdAt, x.start))) continue;
+      const who = x.createdById ?? x.userId ?? (x.invitees || []).find((i) => i.userId)?.userId;
+      const a = agent(who, x.createdBy);
+      if (a) a.appointments++;
+    }
+    // Team totals count each deal once, even when several agents share it.
+    const teamDeals = { closed: new Set(), closedVolume: 0, pending: new Set() };
+    for (const d of deals) {
+      const stage = String(d.stageName || d.stage || d.status || '');
+      const price = Number(d.price || d.dealValue || 0) || 0;
+      const owners = (d.users || []).length ? d.users : [{ id: d.userId ?? d.assignedUserId, name: d.assignedTo }];
+      const closedAt = ts(d.closeDate, d.closedDate, d.enteredStageAt, d.updated);
+      const isClosed = /closed|sold|won|funded/i.test(stage) && inMonth(closedAt);
+      const isPending = /pending|under contract|conditional|firm|accepted/i.test(stage);
+      if (isClosed && !teamDeals.closed.has(d.id)) { teamDeals.closed.add(d.id); teamDeals.closedVolume += price; }
+      else if (isPending) teamDeals.pending.add(d.id);
+      for (const o of owners) {
+        const a = agent(o?.id, o?.name);
+        if (!a) continue;
+        const share = price / owners.length;
+        if (isClosed) { a.closed++; a.closedVolume += share; }
+        else if (isPending) { a.pending++; a.pendingVolume += share; }
+      }
+    }
+    // Match Follow Up Boss users to Kaizen HQ people (email first, then name) for photos and @mentions.
+    const people2 = Object.values(core.db.users).filter((u) => !u.isBot && !u.disabled);
+    const list = [...agents.values()].map((a) => {
+      const u = people2.find((x) => a.email && x.email === a.email) || people2.find((x) => x.name.toLowerCase() === a.name.toLowerCase());
+      const points = a.closed * 20 + a.appointments * 5 + a.conversations * 2 + Math.round(a.calls * 0.5) + a.newLeads;
+      return { ...a, userId: u?.id || null, closedVolume: Math.round(a.closedVolume), pendingVolume: Math.round(a.pendingVolume), points };
+    }).filter((a) => a.newLeads || a.calls || a.conversations || a.appointments || a.closed || a.pending || a.userId);
+    list.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+    const top = (k, label, unit) => {
+      const best = [...list].sort((a, b) => b[k] - a[k])[0];
+      return best && best[k] > 0 ? { key: k, label, unit, name: best.name, userId: best.userId, value: best[k] } : null;
+    };
+    const leaders = [
+      top('closed', 'Most closings', 'deals'), top('appointments', 'Most appointments', 'appointments'),
+      top('conversations', 'Most conversations', 'conversations'), top('calls', 'Most calls', 'calls'), top('newLeads', 'Most new leads', 'leads'),
+    ].filter(Boolean);
+    const totals = list.reduce((t, a) => { for (const k of ['newLeads', 'calls', 'conversations', 'appointments']) t[k] = (t[k] || 0) + a[k]; return t; }, {});
+    totals.closed = teamDeals.closed.size;
+    totals.closedVolume = Math.round(teamDeals.closedVolume);
+    totals.pending = teamDeals.pending.size;
+    const data = {
+      month: r.key, label: r.label, monthName: r.monthName, offset, refreshedAt: Date.now(),
+      mvp: list[0] && list[0].points > 0 ? { name: list[0].name, userId: list[0].userId, points: list[0].points } : null,
+      leaders, agents: list, totals,
+      partial: [people, calls, appts].some((x) => x.length >= 1500), notes,
+    };
+    scoreCache.set(r.key, { at: Date.now(), data });
+    return data;
+  }
+
+  const money = (n) => (n >= 1e6 ? `$${(n / 1e6).toFixed(2).replace(/\.?0+$/, '')}M` : n >= 1e3 ? `$${Math.round(n / 1e3)}K` : `$${n}`);
+  function highlightText(d) {
+    const mention = (a) => (a.userId && core.db.users[a.userId] ? '@' + core.db.users[a.userId].name : a.name);
+    const lines = [`🏆 **${d.label} highlights**`];
+    if (d.mvp) lines.push(`⭐ **MVP: ${mention(d.mvp)}** (${d.mvp.points} points)`);
+    for (const l of d.leaders) lines.push(`• ${l.label}: **${mention(l)}** (${l.value} ${l.unit})`);
+    const t = d.totals;
+    lines.push(`\n📊 Team: ${t.closed || 0} closed${t.closedVolume ? ` (${money(t.closedVolume)})` : ''} · ${t.pending || 0} pending · ${t.appointments || 0} appointments · ${t.conversations || 0} conversations · ${t.newLeads || 0} new leads`);
+    lines.push('_Points: closing 20 · appointment 5 · conversation (2+ min call) 2 · call ½ · new lead 1. Full scorecard: 🏆 Scorecard._');
+    return lines.join('\n');
+  }
+  async function postHighlights({ offset = -1, channelId } = {}) {
+    const d = await scorecard({ offset, refresh: true });
+    if (d.notConnected) throw new Error('Connect Follow Up Boss first.');
+    const c = cfg();
+    const target = channelId || c.scorecardChannelId || Object.values(core.db.channels).find((x) => x.name === 'wins' && !x.parentId)?.id;
+    if (!target || !core.db.channels[target]) throw new Error('Pick a channel for the highlights.');
+    core.postMessage(fubBot(), target, highlightText(d));
+    return { ok: true, month: d.label };
+  }
+  // On the 1st of each month (9am Toronto), post last month's highlights if switched on.
+  const monthTimer = setInterval(() => {
+    const c = cfg();
+    if (!c?.apiKey || !c.scorecardAutoPost) return;
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TZ, day: '2-digit', hour: '2-digit', hourCycle: 'h23', month: '2-digit', year: 'numeric' }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+    const key = `${p.year}-${p.month}`;
+    if (+p.day === 1 && +p.hour >= 9 && c.scorecardPostedFor !== key) {
+      c.scorecardPostedFor = key; core.save();
+      postHighlights({ offset: -1 }).catch((e) => console.error('Scorecard post failed:', e.message));
+    }
+  }, 10 * 60 * 1000);
+  monthTimer.unref?.();
+  function scorecardSettings({ autoPost, channelId }) {
+    const c = cfg();
+    if (!c) throw new Error('Connect Follow Up Boss first.');
+    if (autoPost !== undefined) c.scorecardAutoPost = !!autoPost;
+    if (channelId !== undefined) c.scorecardChannelId = channelId || null;
+    core.save();
+    return { autoPost: !!c.scorecardAutoPost, channelId: c.scorecardChannelId || null };
+  }
+
   return {
+    scorecard, postHighlights, scorecardSettings, highlightText,
+    scorecardConfig: () => ({ autoPost: !!cfg()?.scorecardAutoPost, channelId: cfg()?.scorecardChannelId || null }),
     status, test, savePlaybooks, _formatLead: formatLead, _buildLead: buildLead,
     connect: async (d) => { const r = await connect(d); scheduleHot(); return r; },
     disconnect: async () => { const r = await disconnect(); scheduleHot(); core.dashboardChanged(); return r; },

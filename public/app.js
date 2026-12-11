@@ -100,6 +100,7 @@
       if (fromLink && S.channels[fromLink]) openChannel(fromLink);
       else { if (start) S.current = start; showToday(); }
       refreshToday();
+      loadScore({ offset: 0 });
       socket.emit('visible', { visible: !document.hidden });
       setupAppBanners();
       const sw = $('#storage-banner');
@@ -118,7 +119,11 @@
       if (channelId === S.current) { renderHeader(); updateComposer(); }
     });
     socket.on('user:update', (u) => { S.users[u.id] = u; if (u.id === S.me.id) { S.me = u; renderMe(); } renderSidebar(); renderMessages(); renderThread(); });
-    socket.on('dashboard', (d) => { S.dash = d; renderDashboard(); refreshToday(); });
+    socket.on('dashboard', (d) => {
+      S.dash = d; renderDashboard(); refreshToday();
+      // Pick up the scorecard as soon as Follow Up Boss is connected, then every 15 minutes.
+      if (!S.scoreThis || S.scoreThis.notConnected || Date.now() - (S.scoreThis.refreshedAt || 0) > 15 * 60 * 1000) loadScore({ offset: 0 });
+    });
     socket.on('signed-out', () => { store.del(TOKEN_KEY); location.reload(); });
     socket.on('channel:meta', ({ channelId, stage, links }) => {
       const c = S.channels[channelId];
@@ -234,6 +239,7 @@
     $('#today-item').classList.toggle('active', S.view === 'today');
     $('#team-item').classList.toggle('active', S.view === 'team');
     $('#team-item').classList.toggle('hidden', !S.me.isAdmin);
+    $('#score-item').classList.toggle('active', S.view === 'score');
     const byName = (a, b) => channelLabel(a).localeCompare(channelLabel(b), undefined, { numeric: true });
     const tops = all.filter((c) => !c.isDM && !c.parentId).sort(byName);
     const dms = all.filter((c) => c.isDM).sort(byName);
@@ -302,7 +308,7 @@
   function openChannel(id) {
     if (!id || !S.channels[id]) return;
     S.view = 'channel';
-    document.body.classList.remove('view-today', 'view-team');
+    document.body.classList.remove('view-today', 'view-team', 'view-score');
     $('#today-view').classList.add('hidden');
     S.current = id;
     store.set('kaizenhq_last', id);
@@ -908,29 +914,53 @@
 
   function renderAISettings(body) {
     body.innerHTML = '<p class="muted">Loading…</p>';
-    S.socket.emit('bot:list', {}, (r) => {
+    S.socket.emit('bot:list', {}, (r) => S.socket.emit('ai:get', {}, (ar) => {
       if (r.error) { body.innerHTML = `<p class="error">${esc(r.error)}</p>`; return; }
       const url = location.origin + '/mcp';
+      const A = ar.ai || { bots: [] };
+      const inst = (id) => A.bots.find((x) => x.id === id) || {};
+      const instStatus = (b) => {
+        const x = inst(b.id);
+        if (x.lastError) return `<span class="inst-err">⚠️ Last attempt failed: ${esc(x.lastError)}</span>`;
+        if (x.lastRunAt) return `<span class="inst-ok">⚡ Last replied ${fmtDay(x.lastRunAt)} ${fmtTime(x.lastRunAt)}${x.lastMs ? ` in ${(x.lastMs / 1000).toFixed(1)}s` : ''} · ${x.runs} repl${x.runs === 1 ? 'y' : 'ies'}</span>`;
+        return x.on ? '<span class="inst-ok">⚡ Ready. @mention it or send it a direct message</span>' : '';
+      };
       body.innerHTML = `
         <p class="sub" style="margin-top:0">Keys created here are your <strong>Kaizen HQ API keys</strong>. Use them to connect an AI assistant such as <strong>Grok</strong> through MCP, or to let Zapier and other apps post with <code>POST /api/v1/messages</code>.</p>
         <div class="access-explain"><div><b>Full access</b>: does what a team admin can in the app: chat and direct-message, create listings (with checklists and privacy), move stages, add links, manage tasks and handoffs, react, pin, archive or delete channels, manage members, update goals and see the Team view.</div>
           <div><b>Standard</b>: everything except archiving/deleting channels, changing privacy or members, goals and the Team view.</div>
           <div class="sub">No assistant can change bot keys, the sign-up code, the Follow Up Boss connection or checklist templates, or see private channels and DMs it isn't part of. Add it to a private channel like a teammate to give it access.</div></div>
         <div class="set-block"><div class="set-title">Connection URL</div><div class="copy-row"><code>${esc(url)}</code><button class="btn" data-copy="${esc(url)}">Copy</button></div></div>
+        <div class="set-block instant-block"><div class="set-title">⚡ Instant replies (Grok via xAI)</div>
+          <div class="sub" style="margin-bottom:10px">When someone <b>@mentions</b> an assistant, sends it a <b>direct message</b>, or replies in a thread it's part of, Kaizen HQ wakes it up right away. It reads the conversation, does the work with the app's tools (tasks, checklists, listings…) and replies, usually within seconds. Turn it on for each assistant below.</div>
+          <div class="field">xAI API key<input id="ai-key" type="password" autocomplete="off" placeholder="${A.hasKey ? `Saved (${esc(A.keyHint)}). Paste a new key to replace it` : 'From console.x.ai → API Keys'}"></div>
+          <div class="goal-grid"><div class="field">Grok model<input id="ai-model" type="text" autocomplete="off" value="${esc(A.model || '')}"></div>
+            <div class="field">This app's public address<input id="ai-url" type="url" autocomplete="off" value="${esc(A.publicUrl || location.origin)}"></div></div>
+          <div class="sub" style="margin:-4px 0 10px">Grok calls back into Kaizen HQ while it works, so the address must be your live <b>https://</b> link. Usage is billed by xAI to your API key.</div>
+          <div class="modal-actions" style="justify-content:flex-start;margin-top:0"><button class="btn-gold" id="ai-save">Save</button>${A.hasKey ? '<button class="btn danger" id="ai-key-rm">Remove key</button>' : ''}</div>
+        </div>
         <div class="set-block"><div class="set-title">Connected assistants</div>
-          ${r.bots.length ? r.bots.map((b) => `<div class="list-row"><div class="avatar bot">✦</div><div class="grow"><strong>${esc(b.name)}</strong><div class="sub">Key ${esc(b.keyHint || '')} · ${b.lastUsed ? 'last used ' + fmtDay(b.lastUsed) + ' ' + fmtTime(b.lastUsed) : 'not used yet'}</div></div><select class="access-sel" data-access="${b.id}"><option value="full" ${b.access === 'full' ? 'selected' : ''}>Full access</option><option value="standard" ${b.access !== 'full' ? 'selected' : ''}>Standard</option></select><button class="btn danger" data-revoke="${b.id}">Remove</button></div>`).join('') : '<p class="muted">None yet.</p>'}
+          ${r.bots.length ? r.bots.map((b) => `<div class="list-row"><div class="avatar bot">✦</div><div class="grow"><strong>${esc(b.name)}</strong><div class="sub">Key ${esc(b.keyHint || '')} · ${b.lastUsed ? 'last used ' + fmtDay(b.lastUsed) + ' ' + fmtTime(b.lastUsed) : 'not used yet'}</div>
+            <label class="check-row inst-row"><input type="checkbox" data-instant="${b.id}" ${inst(b.id).on ? 'checked' : ''}> ⚡ Instant replies</label><div class="sub">${instStatus(b)}</div>
+            <details class="adv"><summary>Webhook for other platforms</summary><div class="copy-row"><input type="url" data-webhook-in="${b.id}" placeholder="https://… (receives each mention / DM as signed JSON)" value="${esc(inst(b.id).webhook || '')}"><button class="btn small-btn" data-webhook="${b.id}">Save</button></div></details></div><select class="access-sel" data-access="${b.id}"><option value="full" ${b.access === 'full' ? 'selected' : ''}>Full access</option><option value="standard" ${b.access !== 'full' ? 'selected' : ''}>Standard</option></select><button class="btn danger" data-revoke="${b.id}">Remove</button></div>`).join('') : '<p class="muted">None yet.</p>'}
         </div>
         <div class="set-block"><div class="set-title">Add an assistant</div>
           <div class="copy-row"><input id="bot-name" type="text" autocomplete="off" value="Grok" maxlength="40"><select id="bot-access" class="access-sel"><option value="full" selected>Full access</option><option value="standard">Standard</option></select><button class="btn-gold" id="bot-create">Create key</button></div>
           <div id="bot-new"></div>
         </div>`;
       body.onchange = (e) => {
+        const ins = e.target.closest('[data-instant]');
+        if (ins) return S.socket.emit('ai:bot', { botId: ins.dataset.instant, on: ins.checked }, (res) => { if (res.error) { toast(res.error); ins.checked = false; } else { toast(ins.checked ? '⚡ Instant replies on' : 'Instant replies off'); renderAISettings(body); } });
         const a = e.target.closest('[data-access]');
         if (a) S.socket.emit('bot:access', { botId: a.dataset.access, access: a.value }, (r) => r.error ? toast(r.error) : toast(a.value === 'full' ? 'Full access on' : 'Standard access'));
       };
       body.onclick = (e) => {
         const cp = e.target.closest('[data-copy]');
         if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Copied')); return; }
+        if (e.target.id === 'ai-save') return S.socket.emit('ai:save', { xaiKey: $('#ai-key').value.trim() || undefined, model: $('#ai-model').value, publicUrl: $('#ai-url').value }, (res) => { if (res.error) return toast(res.error); toast('Saved'); renderAISettings(body); });
+        if (e.target.id === 'ai-key-rm' && confirm('Remove the xAI API key? Instant replies will stop.')) return S.socket.emit('ai:save', { xaiKey: '' }, () => renderAISettings(body));
+        const wh = e.target.closest('[data-webhook]');
+        if (wh) return S.socket.emit('ai:bot', { botId: wh.dataset.webhook, webhook: body.querySelector(`[data-webhook-in="${wh.dataset.webhook}"]`).value }, (res) => res.error ? toast(res.error) : toast('Webhook saved'));
         const rv = e.target.closest('[data-revoke]');
         if (rv && confirm('Remove this assistant? Its key will stop working immediately.')) S.socket.emit('bot:revoke', { botId: rv.dataset.revoke }, () => renderAISettings(body));
         if (e.target.id === 'bot-create') {
@@ -944,7 +974,7 @@
           });
         }
       };
-    });
+    }));
   }
 
   window.addEventListener('focus', () => viewing(S.current) && S.socket?.emit('read', { channelId: S.current }));
@@ -1670,7 +1700,7 @@
   }
   function showToday() {
     S.view = 'today';
-    document.body.classList.remove('view-team');
+    document.body.classList.remove('view-team', 'view-score');
     document.body.classList.add('view-today');
     $('#today-view').classList.remove('hidden');
     $('#sidebar').classList.remove('open');
@@ -1692,6 +1722,7 @@
   }
   function showTeam() {
     S.view = 'team';
+    document.body.classList.remove('view-score');
     document.body.classList.add('view-today', 'view-team');
     $('#today-view').classList.remove('hidden');
     $('#sidebar').classList.remove('open');
@@ -1702,6 +1733,101 @@
     refreshToday();
   }
   $('#team-item').addEventListener('click', showTeam);
+
+  // ----- 🏆 Scorecard (from Follow Up Boss) -----
+  S.scoreOffset = 0;
+  function loadScore({ offset = S.scoreOffset, refresh = false } = {}, done) {
+    S.socket.emit('score:get', { offset, refresh }, (d) => {
+      if (offset === 0) { S.scoreThis = d; renderScoreCard(); }
+      if (S.view === 'score' && offset === S.scoreOffset) { S.score = d; renderScore(); }
+      done?.(d);
+    });
+  }
+  function renderScoreCard() {
+    const el = $('#dash-score');
+    const d = S.scoreThis;
+    if (!d || d.error || d.notConnected) {
+      el.innerHTML = `<div class="dash-label">🏆 Scorecard</div><div class="dash-value small">${d?.notConnected ? 'Connect FUB' : '…'}</div><div class="dash-sub">${d?.notConnected ? 'Follow Up Boss powers the leaderboard' : 'Loading the leaderboard'}</div>`;
+      return;
+    }
+    const lead = d.leaders.find((l) => l.key === 'closed') || d.leaders[0];
+    el.innerHTML = `<div class="dash-label">🏆 ${esc(d.monthName)} MVP</div>
+      <div class="dash-value">${d.mvp ? esc(d.mvp.name.split(' ')[0]) : '-'}${d.mvp ? `<small> · ${d.mvp.points} pts</small>` : ''}</div>
+      <div class="dash-sub">${lead ? `${esc(lead.label)}: ${esc(lead.name.split(' ')[0])} (${lead.value})` : 'No activity yet this month'}</div>`;
+  }
+  function showScore() {
+    S.view = 'score';
+    document.body.classList.remove('view-team');
+    document.body.classList.add('view-today', 'view-score');
+    $('#today-view').classList.remove('hidden');
+    $('#sidebar').classList.remove('open');
+    $('#panel').classList.add('hidden'); document.body.classList.remove('thread-open');
+    renderChecklist(); renderSidebar();
+    $('#today-view').innerHTML = '<div class="today-wrap"><div class="today-head"><button class="icon-btn menu-btn" data-menu aria-label="Open menu">☰</button><div class="grow"><h1>🏆 Scorecard</h1><p class="sub">Loading from Follow Up Boss…</p></div></div></div>';
+    loadScore({});
+  }
+  $('#score-item').addEventListener('click', showScore);
+
+  function renderScore() {
+    const d = S.score;
+    const el = $('#today-view');
+    const head = (sub) => `<div class="today-head"><button class="icon-btn menu-btn" data-menu aria-label="Open menu">☰</button><div class="grow"><h1>🏆 Scorecard</h1><p class="sub">${sub}</p></div>
+      <div class="seg-switch"><button data-month="0" class="${S.scoreOffset === 0 ? 'on' : ''}">This month</button><button data-month="-1" class="${S.scoreOffset === -1 ? 'on' : ''}">Last month</button></div></div>`;
+    if (!d || d.error) { el.innerHTML = `<div class="today-wrap">${head('')}<p class="error">${esc(d?.error || 'Could not load the scorecard.')}</p></div>`; return; }
+    if (d.notConnected) {
+      el.innerHTML = `<div class="today-wrap">${head('Each agent\'s month: leads, calls, conversations, appointments and closings')}<div class="today-clear">🔌 Connect Follow Up Boss in <b>Settings → Integrations</b> to see the leaderboard.</div></div>`;
+      return;
+    }
+    const money = (n) => (n >= 1e6 ? `$${(n / 1e6).toFixed(2).replace(/\.?0+$/, '')}M` : n >= 1e3 ? `$${Math.round(n / 1e3)}K` : n ? `$${n}` : '$0');
+    const face = (a, cls = '') => (a.userId && S.users[a.userId] ? avatar(S.users[a.userId], cls) : `<div class="avatar ${cls}" style="background:#d9d2c3">${esc(a.name.split(' ').map((p) => p[0]).slice(0, 2).join(''))}</div>`);
+    const best = Object.fromEntries(d.leaders.map((l) => [l.key, l.name]));
+    const metric = (a, k, label, val) => `<div class="sc-m${best[k] === a.name && a[k] ? ' lead' : ''}"><b>${val ?? a[k]}</b><span>${label}${best[k] === a.name && a[k] ? ' 🥇' : ''}</span></div>`;
+    const maxPts = Math.max(1, ...d.agents.map((a) => a.points));
+    const t = d.totals || {};
+    const ch = Object.values(S.channels).filter((c) => !c.isDM && !c.archived).sort((a, b) => fullLabel(a).localeCompare(fullLabel(b)));
+    const winsId = (d.config?.channelId) || ch.find((c) => c.name === 'wins')?.id;
+    el.innerHTML = `<div class="today-wrap score-wrap">
+      ${head(`${esc(d.label)} · from Follow Up Boss · updated ${fmtTime(d.refreshedAt)} <button class="cl-link" id="sc-refresh">↻ refresh</button>`)}
+      ${d.mvp ? `<div class="sc-mvp">${face(d.agents[0], 'xl')}<div><div class="dash-label">⭐ ${esc(d.monthName)} MVP</div><div class="sc-mvp-name">${esc(d.mvp.name)}</div><div class="sub">${d.mvp.points} points · ${d.agents[0].closed} closed · ${d.agents[0].appointments} appointments · ${d.agents[0].conversations} conversations</div></div></div>`
+        : '<div class="today-clear">No activity logged in Follow Up Boss yet this month.</div>'}
+      ${d.leaders.length ? `<div class="sc-leaders">${d.leaders.map((l) => `<div class="sc-leader"><div class="dash-label">${esc(l.label)}</div><div class="sc-l-who">${face(d.agents.find((a) => a.name === l.name) || l, 'sm')}<b>${esc(l.name)}</b></div><div class="sc-l-val">${l.value} <span>${esc(l.unit)}</span></div></div>`).join('')}</div>` : ''}
+      <div class="today-stats team-stats sc-totals">
+        <div><b>${t.closed || 0}</b><span>closed${t.closedVolume ? ` · ${money(t.closedVolume)}` : ''}</span></div>
+        <div><b>${t.pending || 0}</b><span>pending</span></div>
+        <div><b>${t.appointments || 0}</b><span>appointments</span></div>
+        <div><b>${t.conversations || 0}</b><span>conversations</span></div>
+        <div><b>${t.newLeads || 0}</b><span>new leads</span></div>
+      </div>
+      <section class="t-sec"><h3>👥 Agents <span>${d.agents.length}</span></h3>
+        ${d.agents.map((a, i) => `<div class="sc-card${a.userId === S.me.id ? ' me' : ''}">
+          <div class="sc-head"><span class="sc-rank">${i === 0 && a.points ? '🥇' : i === 1 && a.points ? '🥈' : i === 2 && a.points ? '🥉' : '#' + (i + 1)}</span>${face(a)}<div class="grow"><strong>${esc(a.name)}</strong>${a.userId === S.me.id ? ' <span class="muted">(you)</span>' : ''}<div class="agent-bar">${bar(Math.round((a.points / maxPts) * 100))}<span>${a.points} pts</span></div></div></div>
+          <div class="sc-metrics">
+            ${metric(a, 'newLeads', 'new leads')}${metric(a, 'calls', 'calls')}${metric(a, 'conversations', 'conversations')}
+            <div class="sc-m"><b>${a.talkMinutes >= 60 ? `${Math.floor(a.talkMinutes / 60)}h ${a.talkMinutes % 60}m` : `${a.talkMinutes}m`}</b><span>talk time</span></div>
+            ${metric(a, 'appointments', 'appointments')}${metric(a, 'closed', 'closed', `${a.closed}${a.closedVolume ? `<small> ${money(a.closedVolume)}</small>` : ''}`)}
+            <div class="sc-m"><b>${a.pending}${a.pendingVolume ? `<small> ${money(a.pendingVolume)}</small>` : ''}</b><span>pending</span></div>
+          </div></div>`).join('') || '<p class="muted">No agents with activity yet.</p>'}
+      </section>
+      ${d.canPost ? `<section class="t-sec"><h3>📣 Share the highlights</h3><div class="sc-admin">
+        <div class="copy-row"><select id="sc-chan">${ch.map((c) => `<option value="${c.id}" ${c.id === winsId ? 'selected' : ''}>#${esc(fullLabel(c))}</option>`).join('')}</select><button class="btn-gold" id="sc-post">Post ${esc(d.monthName)} highlights</button></div>
+        <label class="check-row"><input type="checkbox" id="sc-auto" ${d.config?.autoPost ? 'checked' : ''}> Post last month's highlights automatically on the 1st (9am)</label></div></section>` : ''}
+      <p class="sub sc-foot">Points: closing 20 · appointment 5 · conversation (a call of 2+ minutes) 2 · outgoing call ½ · new lead assigned 1. Closings count deals in a closed/sold stage that entered it this month; pending counts deals in a pending, conditional or firm stage.${d.notes?.length ? `<br>⚠️ Some data couldn't be read: ${esc(d.notes.join('; '))}` : ''}${d.partial ? '<br>Very busy month: the most recent records were used.' : ''}</p>
+    </div>`;
+  }
+  $('#today-view').addEventListener('click', (e) => {
+    if (S.view !== 'score') return;
+    const mb = e.target.closest('[data-month]');
+    if (mb) { S.scoreOffset = Number(mb.dataset.month); S.score = null; $('#today-view').querySelector('.sub').textContent = 'Loading…'; return loadScore({}); }
+    if (e.target.id === 'sc-refresh') { toast('Refreshing from Follow Up Boss…'); return loadScore({ refresh: true }); }
+    if (e.target.id === 'sc-post') {
+      e.target.disabled = true;
+      return S.socket.emit('score:post', { offset: S.scoreOffset, channelId: $('#sc-chan').value }, (r) => { e.target.disabled = false; r.error ? toast(r.error) : toast(`Posted ${r.month} highlights`); });
+    }
+  }, true);
+  $('#today-view').addEventListener('change', (e) => {
+    if (S.view !== 'score') return;
+    if (e.target.id === 'sc-auto' || e.target.id === 'sc-chan') S.socket.emit('score:settings', { autoPost: $('#sc-auto').checked, channelId: $('#sc-chan').value }, (r) => r.error ? toast(r.error) : e.target.id === 'sc-auto' && toast(r.config.autoPost ? 'Highlights will post on the 1st' : 'Auto-post off'));
+  });
   const openPeople = new Set();
   const ago = (ms) => { const h = Math.round(ms / 3600e3); return h < 1 ? 'under 1h' : h < 48 ? `${h}h` : `${Math.round(h / 24)} days`; };
 
@@ -1908,6 +2034,7 @@
       <div class="dash-value">${u.length}<small> item${u.length === 1 ? '' : 's'}</small></div>
       <div class="dash-sub">${u.length ? esc(u[0].label) : 'All clear. Nice work.'}</div>`;
     renderTicker(d.hot);
+    renderScoreCard();
   }
 
   function renderTicker(hot) {
@@ -2024,6 +2151,7 @@
   $('#dash-forecast').addEventListener('click', forecastModal);
   $('#dash-goal').addEventListener('click', () => goalModal());
   $('#dash-urgent').addEventListener('click', urgentModal);
+  $('#dash-score').addEventListener('click', () => showScore());
 
   // ---------- Search ----------
   function resultRow(m) {

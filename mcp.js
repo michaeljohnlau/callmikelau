@@ -579,6 +579,17 @@ function mountMcp(app, core) {
       return { person: u.name, to_accept: pick('toAccept'), overdue: pick('overdue'), due_today: pick('dueToday'), blocked: pick('blocked'), upcoming: pick('upcoming') };
     }));
 
+    server.registerTool('get_scorecard', {
+      title: 'Get the agent scorecard',
+      description: 'The month\'s per-agent scorecard from Follow Up Boss: new leads, calls, conversations (2+ min calls), appointments, deals closed (and volume) and pending, with leaders and the MVP. offset 0 = this month, -1 = last month.',
+      inputSchema: { offset: z.number().int().min(-12).max(0).optional() },
+      annotations: { readOnlyHint: true },
+    }, run(async ({ offset = 0 }) => {
+      const d = await core.scorecard({ offset });
+      if (d.notConnected) throw new Error('Follow Up Boss is not connected (Settings → Integrations).');
+      return { month: d.label, mvp: d.mvp, leaders: d.leaders, totals: d.totals, agents: d.agents.map(({ email, userId, fubUserId, ...a }) => a), notes: d.notes };
+    }));
+
     server.registerTool('list_team', {
       title: 'List team members',
       description: 'List the people in the workspace with their roles.',
